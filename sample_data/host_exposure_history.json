@@ -1,0 +1,55 @@
+{
+  "host_exposures": [
+    {
+      "host_id": "host_lin_01",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_beauty_01",
+      "exposed_ts": 1764832400,
+      "slate_id": "hist_001"
+    },
+    {
+      "host_id": "host_lin_01",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_beauty_01",
+      "exposed_ts": 1764833800,
+      "slate_id": "hist_002"
+    },
+    {
+      "host_id": "host_ma_07",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_elec_01",
+      "exposed_ts": 1764831599,
+      "slate_id": "hist_003"
+    }
+  ],
+  "deal_feedback_events": [
+    {
+      "event_id": "deal_001",
+      "room_id": "rm_beauty_02",
+      "event_ts": 1764835050,
+      "order_gmv": 680.0,
+      "event_type": "order"
+    },
+    {
+      "event_id": "deal_002",
+      "room_id": "rm_apparel_01",
+      "event_ts": 1764835110,
+      "order_gmv": 1290.0,
+      "event_type": "order"
+    },
+    {
+      "event_id": "deal_003",
+      "room_id": "rm_snacks_01",
+      "event_ts": 1764835180,
+      "order_gmv": 320.0,
+      "event_type": "order"
+    },
+    {
+      "event_id": "deal_004",
+      "room_id": "rm_elec_01",
+      "event_ts": 1764835000,
+      "order_gmv": 2150.0,
+      "event_type": "order"
+    }
+  ]
+}

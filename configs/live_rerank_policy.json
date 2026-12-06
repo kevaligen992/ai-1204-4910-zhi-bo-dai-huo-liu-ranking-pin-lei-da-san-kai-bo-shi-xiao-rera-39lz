@@ -1,0 +1,48 @@
+{
+  "policy_version": "2026.11-live-rerank-v1",
+  "ips_debias": {
+    "min_propensity": 0.08,
+    "max_propensity": 0.98,
+    "max_weight_clip": 8.5,
+    "channel_target_quantiles": [0.25, 0.5, 0.75, 0.9],
+    "position_decay_base": 0.84
+  },
+  "ranker": {
+    "click_weight": 0.32,
+    "watch_weight": 0.28,
+    "gmv_weight": 0.40,
+    "temperature": 1.15,
+    "min_std_epsilon": 1e-9,
+    "feature_reference_stats": {
+      "click_logit": {"mean": 0.45, "std": 1.25},
+      "watch_seconds_norm": {"mean": 0.0, "std": 1.0},
+      "gmv_log_score": {"mean": 2.4, "std": 1.1},
+      "interaction_rate": {"mean": 0.18, "std": 0.09}
+    }
+  },
+  "freshness": {
+    "half_life_minutes": 48.0,
+    "warmup_grace_minutes": 12.0,
+    "warmup_boost": 1.12,
+    "min_decay_floor": 0.22,
+    "max_stream_age_minutes": 420.0
+  },
+  "host_window": {
+    "window_seconds": 3600,
+    "max_exposures_per_window": 2,
+    "cooldown_seconds": 600
+  },
+  "newcomer_quota": {
+    "default_reserved_slots": 2,
+    "newcomer_boost_bonus": 0.18,
+    "min_newcomer_score": 0.15
+  },
+  "diversity": {
+    "slate_size": 8,
+    "category_window_size": 4,
+    "max_per_category_in_window": 2,
+    "allow_consecutive_same_category": false,
+    "dpp_similarity_penalty": 0.36,
+    "subcategory_similarity_weight": 0.55
+  }
+}

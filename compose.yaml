@@ -1,0 +1,28 @@
+services:
+  live-room-rerank:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: live-room-rerank-4910
+    ports:
+      - "${LIVE_RERANK_HOST_PORT:-18210}:8000"
+    environment:
+      PYTHONPATH: /app/src
+      LIVE_RERANK_DB_PATH: /app/data/live_room_rerank.sqlite3
+      LIVE_RERANK_POLICY_PATH: /app/configs/live_rerank_policy.json
+      LIVE_RERANK_EXPORT_DIR: /app/exports
+      LIVE_RERANK_HOST: 0.0.0.0
+      LIVE_RERANK_PORT: "8000"
+    volumes:
+      - live_rerank_data:/app/data
+      - live_rerank_exports:/app/exports
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  live_rerank_data:
+  live_rerank_exports:

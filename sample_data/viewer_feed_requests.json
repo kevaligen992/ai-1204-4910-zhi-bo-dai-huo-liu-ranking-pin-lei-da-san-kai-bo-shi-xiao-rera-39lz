@@ -1,0 +1,18 @@
+{
+  "requests": [
+    {
+      "request_id": "req_20261204_001",
+      "viewer_id": "viewer_8821",
+      "request_ts": 1764835200,
+      "slate_size": 8,
+      "scenario": "evening_prime_first_pull"
+    },
+    {
+      "request_id": "req_20261204_002",
+      "viewer_id": "viewer_8821",
+      "request_ts": 1764835500,
+      "slate_size": 6,
+      "scenario": "evening_prime_refresh_within_cooldown"
+    }
+  ]
+}
