@@ -37,6 +37,18 @@
     "newcomer_boost_bonus": 0.18,
     "min_newcomer_score": 0.15
   },
+  "ops_console": {
+    "reduction_default_mode": "floor_at_consumed",
+    "reduction_modes": ["floor_at_consumed", "reject_below_consumed"],
+    "consumed_floor_hard_bound": true,
+    "optimistic_version_cas": true,
+    "receipt_digest_sha256": true,
+    "host_frequency_guard": {
+      "exclude_future_exposed_ts": true,
+      "exclude_late_arrival_after_request": true,
+      "shared_window_seconds": true
+    }
+  },
   "diversity": {
     "slate_size": 8,
     "category_window_size": 4,

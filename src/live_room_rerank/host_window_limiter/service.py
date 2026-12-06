@@ -9,6 +9,7 @@ from live_room_rerank.stream_freshness_decay.contracts import DecayedRoomCandida
 
 from .contracts import (
     HostExposureEvent,
+    HostFrequencyReceipt,
     WindowFilterSummary,
     WindowQuotaRule,
 )
@@ -18,6 +19,7 @@ from .exposure_guard import (
     persist_committed_exposures,
     resolve_aligned_slot,
 )
+from .frequency_receipt import build_host_frequency_receipt
 
 
 class HostWindowLimiterService:
@@ -61,6 +63,35 @@ class HostWindowLimiterService:
             rule=self.rule,
             external_history=external_history,
             db=self.db,
+        )
+
+    def build_frequency_receipt(
+        self,
+        candidates: list[DecayedRoomCandidate] | list[Any],
+        viewer_id: str,
+        request_ts: int,
+        exposure_records: list[HostExposureEvent] | None = None,
+        tier_rules: dict[str, WindowQuotaRule | dict[str, Any]] | None = None,
+        rule: WindowQuotaRule | None = None,
+        persist: bool = True,
+    ) -> HostFrequencyReceipt:
+        """Produce the host frequency-control conservation receipt for the ops entry.
+
+        Future-dated (``exposed_ts > request_ts``) and late-arriving records are
+        excluded from cap/cooldown counting and audited per record.  When
+        ``rule`` is omitted the service's configured policy rule is used.
+        """
+        effective_rule = rule or self.rule
+        effective_rule.validate()
+        return build_host_frequency_receipt(
+            viewer_id=viewer_id,
+            request_ts=request_ts,
+            rule=effective_rule,
+            candidates=candidates,
+            exposure_records=exposure_records,
+            tier_rules=tier_rules,
+            db=self.db,
+            persist=persist,
         )
 
     def record_host_exposures(self, exposures: list[HostExposureEvent]) -> int:

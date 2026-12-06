@@ -12,7 +12,12 @@ from urllib.parse import parse_qs, urlparse
 from live_room_rerank.core.slate_store_db import LiveSlateDatabase, load_rerank_policy
 from live_room_rerank.live_slate_ledger.contracts import SlatePipelineInput
 from live_room_rerank.live_slate_ledger.service import LiveSlateLedgerService
-from live_room_rerank.newcomer_slot_booster.contracts import NewcomerQuotaBucket
+from live_room_rerank.newcomer_slot_booster.contracts import (
+    NewcomerQuotaBucket,
+    ReductionTargetBelowConsumedError,
+    StalePlanVersionError,
+)
+from live_room_rerank.ops_console.service import OpsConsoleService
 from live_room_rerank.position_ips_debiaser.contracts import RawRoomExposure
 
 
@@ -24,6 +29,15 @@ ROUTE_MANIFEST: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/rank/invariance", "summary": "Verify M2 single-vs-padded batch invariance"},
     {"method": "POST", "path": "/api/v1/quota/preview", "summary": "Preview M6 Largest Remainder quota apportionment"},
     {"method": "GET", "path": "/api/v1/quota/<plan_id>", "summary": "Inspect persisted newcomer quota ledger"},
+    {"method": "POST", "path": "/api/v1/ops/plan-reductions", "summary": "Ops plan entry: reduce newcomer budget with conservation receipt + version CAS"},
+    {"method": "POST", "path": "/api/v1/ops/reduce", "summary": "Short alias of POST /api/v1/ops/plan-reductions (plan entry)"},
+    {"method": "POST", "path": "/api/v1/ops/plan-reductions/preview", "summary": "Dry-run plan reduction and return the conservation receipt"},
+    {"method": "GET", "path": "/api/v1/ops/plan-reductions/<plan_id>", "summary": "List persisted plan reduction receipt orders"},
+    {"method": "POST", "path": "/api/v1/ops/host-frequency/receipt", "summary": "Ops host-frequency entry: frequency receipt excluding late/future exposures"},
+    {"method": "POST", "path": "/api/v1/ops/host-frequency/check", "summary": "Alias of POST /api/v1/ops/host-frequency/receipt (host frequency entry)"},
+    {"method": "GET", "path": "/api/v1/ops/host-frequency/receipts", "summary": "List persisted host frequency receipts for a viewer"},
+    {"method": "POST", "path": "/api/v1/quota/<plan_id>/reduce", "summary": "Alias of POST /api/v1/ops/plan-reductions (plan entry)"},
+    {"method": "POST", "path": "/api/v1/host-window/receipt", "summary": "Alias of POST /api/v1/ops/host-frequency/receipt (host frequency entry)"},
     {"method": "GET", "path": "/api/v1/ledger", "summary": "List recent committed live slates"},
     {"method": "GET", "path": "/api/v1/ledger/<slate_id>", "summary": "Retrieve one committed slate record"},
     {"method": "POST", "path": "/api/v1/ledger/<slate_id>/replay", "summary": "Replay & verify SHA-256 digest and conservation"},
@@ -41,6 +55,7 @@ class LiveRerankHttpApp:
         self.db = LiveSlateDatabase(db_path=db_path)
         self.policy = load_rerank_policy(policy_path=policy_path)
         self.ledger = LiveSlateLedgerService(db=self.db, policy=self.policy)
+        self.ops = OpsConsoleService(db=self.db, policy=self.policy)
 
     def dispatch(
         self,
@@ -107,6 +122,55 @@ class LiveRerankHttpApp:
                 plan_id = path[len("/api/v1/quota/") :]
                 return HTTPStatus.OK, self.ledger.booster_service.get_quota_snapshot(plan_id)
 
+            # ---------------- 运营盘：计划入口（预算缩减 + 守恒回执 + 版本 CAS） ----------------
+            if verb == "POST" and path == "/api/v1/ops/plan-reductions":
+                receipt = self.ops.reduce_plan_budget(body)
+                return HTTPStatus.OK, receipt.to_dict()
+
+            if verb == "POST" and path == "/api/v1/ops/reduce":
+                receipt = self.ops.reduce_plan_budget(body)
+                return HTTPStatus.OK, receipt.to_dict()
+
+            if verb == "POST" and path == "/api/v1/ops/plan-reductions/preview":
+                receipt = self.ops.preview_plan_reduction(body)
+                return HTTPStatus.OK, receipt.to_dict()
+
+            if verb == "GET" and path.startswith("/api/v1/ops/plan-reductions/"):
+                plan_id = path[len("/api/v1/ops/plan-reductions/") :]
+                limit = int(query.get("limit", ["20"])[0])
+                orders = self.ops.list_plan_reduction_orders(plan_id, limit=limit)
+                return HTTPStatus.OK, {"plan_id": plan_id, "count": len(orders), "orders": orders}
+
+            # ---------------- 运营盘：主播频控入口（记录/各档守恒回执） ----------------
+            if verb == "POST" and path == "/api/v1/ops/host-frequency/receipt":
+                return HTTPStatus.OK, self.ops.host_frequency_receipt(body)
+
+            if verb == "POST" and path == "/api/v1/ops/host-frequency/check":
+                return HTTPStatus.OK, self.ops.host_frequency_receipt(body)
+
+            if verb == "GET" and path == "/api/v1/ops/host-frequency/receipts":
+                viewer_id = str(query.get("viewer_id", [""])[0])
+                if not viewer_id:
+                    return HTTPStatus.BAD_REQUEST, {"error": "viewer_id query parameter is required"}
+                limit = int(query.get("limit", ["20"])[0])
+                receipts = self.ops.list_host_frequency_receipts(viewer_id, limit=limit)
+                return HTTPStatus.OK, {
+                    "viewer_id": viewer_id,
+                    "count": len(receipts),
+                    "receipts": receipts,
+                }
+
+            # ---------------- 兼容别名入口 ----------------
+            if verb == "POST" and path.startswith("/api/v1/quota/") and path.endswith("/reduce"):
+                plan_id = path[len("/api/v1/quota/") : -len("/reduce")].strip("/")
+                payload = dict(body)
+                payload.setdefault("plan_id", plan_id)
+                receipt = self.ops.reduce_plan_budget(payload)
+                return HTTPStatus.OK, receipt.to_dict()
+
+            if verb == "POST" and path == "/api/v1/host-window/receipt":
+                return HTTPStatus.OK, self.ops.host_frequency_receipt(body)
+
             if verb == "GET" and path == "/api/v1/ledger":
                 limit = int(query.get("limit", ["20"])[0])
                 commits = self.ledger.list_recent_commits(limit=limit)
@@ -126,6 +190,23 @@ class LiveRerankHttpApp:
                 return HTTPStatus.OK, rec
 
             return HTTPStatus.NOT_FOUND, {"error": f"Route not found: {verb} {path}"}
+        except StalePlanVersionError as exc:
+            return HTTPStatus.CONFLICT, {
+                "error": str(exc),
+                "error_code": "stale_plan_version",
+                "plan_id": exc.plan_id,
+                "expected_version": exc.expected_version,
+                "current_version": exc.current_version,
+            }
+        except ReductionTargetBelowConsumedError as exc:
+            return HTTPStatus.UNPROCESSABLE_ENTITY, {
+                "error": str(exc),
+                "error_code": "reduction_target_below_consumed",
+                "plan_id": exc.plan_id,
+                "requested_target_total": exc.requested_target_total,
+                "consumed_total": exc.consumed_total,
+                "receipt": exc.receipt.to_dict() if exc.receipt is not None else None,
+            }
         except (KeyError, ValueError, TypeError) as exc:
             return HTTPStatus.BAD_REQUEST, {"error": str(exc)}
         except Exception as exc:

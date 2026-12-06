@@ -14,6 +14,19 @@ from typing import Any, Iterator
 DEFAULT_POLICY_REL_PATH = Path("configs/live_rerank_policy.json")
 
 
+class OptimisticVersionConflict(RuntimeError):
+    """Raised when a conditional write loses the plan-level version CAS race."""
+
+    def __init__(self, scope: str, expected_version: int | None, current_version: int) -> None:
+        self.scope = scope
+        self.expected_version = expected_version
+        self.current_version = current_version
+        super().__init__(
+            f"Stale write on {scope}: expected_version={expected_version}, "
+            f"current_version={current_version}"
+        )
+
+
 def atomic_write_json(target_path: str | Path, payload: dict[str, Any]) -> Path:
     """Persist JSON via same-directory temporary file and os.replace."""
     dest = Path(target_path)
@@ -122,6 +135,7 @@ class LiveSlateDatabase:
                     viewer_id TEXT NOT NULL,
                     room_id TEXT NOT NULL,
                     exposed_ts INTEGER NOT NULL,
+                    arrived_ts INTEGER,
                     window_start_ts INTEGER NOT NULL,
                     window_end_ts INTEGER NOT NULL,
                     window_version INTEGER NOT NULL,
@@ -141,6 +155,45 @@ class LiveSlateDatabase:
                     PRIMARY KEY (plan_id, bucket_key)
                 );
 
+                CREATE TABLE IF NOT EXISTS quota_plan_revisions (
+                    plan_id TEXT PRIMARY KEY,
+                    current_version INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    last_receipt_id TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS quota_budget_reduction_orders (
+                    receipt_id TEXT PRIMARY KEY,
+                    plan_id TEXT NOT NULL,
+                    entry TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    policy_mode TEXT NOT NULL,
+                    expected_version INTEGER,
+                    version_before INTEGER NOT NULL,
+                    version_after INTEGER NOT NULL,
+                    requested_target_total INTEGER,
+                    reduce_by INTEGER,
+                    consumed_floor_total INTEGER NOT NULL,
+                    effective_target_total INTEGER NOT NULL,
+                    floor_triggered INTEGER NOT NULL,
+                    request_ts INTEGER NOT NULL,
+                    operator TEXT NOT NULL,
+                    receipt_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_quota_reduction_plan
+                    ON quota_budget_reduction_orders (plan_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS host_frequency_receipts (
+                    receipt_id TEXT PRIMARY KEY,
+                    viewer_id TEXT NOT NULL,
+                    request_ts INTEGER NOT NULL,
+                    receipt_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_host_frequency_viewer
+                    ON host_frequency_receipts (viewer_id, created_at);
+
                 CREATE TABLE IF NOT EXISTS slate_commit_records (
                     slate_id TEXT PRIMARY KEY,
                     request_id TEXT NOT NULL,
@@ -159,6 +212,14 @@ class LiveSlateDatabase:
                 );
                 """
             )
+            self._ensure_column(conn, "host_exposure_windows", "arrived_ts", "INTEGER")
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+        """Add a column to a legacy table created by an older schema snapshot."""
+        columns = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     def upsert_freshness_epoch(
         self,
@@ -234,15 +295,16 @@ class LiveSlateDatabase:
                 conn.execute(
                     """
                     INSERT INTO host_exposure_windows (
-                        host_id, viewer_id, room_id, exposed_ts,
+                        host_id, viewer_id, room_id, exposed_ts, arrived_ts,
                         window_start_ts, window_end_ts, window_version, slate_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         rec["host_id"],
                         rec["viewer_id"],
                         rec["room_id"],
                         int(rec["exposed_ts"]),
+                        None if rec.get("arrived_ts") is None else int(rec["arrived_ts"]),
                         int(rec["window_start_ts"]),
                         int(rec["window_end_ts"]),
                         next_version,
@@ -384,6 +446,231 @@ class LiveSlateDatabase:
                 ORDER BY bucket_key ASC
                 """,
                 (plan_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def load_quota_plan_context(self, plan_id: str) -> dict[str, Any]:
+        """Load all tier rows plus the authoritative plan-level version anchor."""
+        with self.transaction() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT plan_id, bucket_key, allocated_slots, consumed_slots,
+                           remaining_slots, quota_version, updated_at
+                    FROM newcomer_quota_ledgers
+                    WHERE plan_id = ?
+                    ORDER BY bucket_key ASC
+                    """,
+                    (plan_id,),
+                ).fetchall()
+            ]
+            rev = conn.execute(
+                "SELECT current_version FROM quota_plan_revisions WHERE plan_id = ?",
+                (plan_id,),
+            ).fetchone()
+            ledger_version = max((int(r["quota_version"]) for r in rows), default=0)
+            revision_version = int(rev["current_version"]) if rev is not None else 0
+            anchor = max(ledger_version, revision_version)
+            return {"rows": rows, "anchor_version": anchor}
+
+    def apply_quota_reduction_cas(
+        self,
+        *,
+        plan_id: str,
+        expected_version: int | None,
+        version_before: int,
+        version_after: int,
+        tier_updates: list[dict[str, Any]],
+        receipt: dict[str, Any],
+        request_ts: int,
+        operator: str,
+        status: str,
+        policy_mode: str,
+        requested_target_total: int | None,
+        reduce_by: int | None,
+        consumed_floor_total: int,
+        effective_target_total: int,
+        floor_triggered: bool,
+        receipt_id: str,
+    ) -> int:
+        """Apply a tier allocation reduction in one WAL transaction with plan version CAS.
+
+        Raises :class:`OptimisticVersionConflict` when ``expected_version`` is stale;
+        the caller's transaction context rolls back every ledger/revision/audit write.
+        """
+        with self.transaction() as conn:
+            # Acquire the write lock up front so the version check and the rewrite
+            # are serialized against concurrent reducers on file-backed WAL DBs.
+            conn.execute("BEGIN IMMEDIATE")
+            rev = conn.execute(
+                "SELECT current_version FROM quota_plan_revisions WHERE plan_id = ?",
+                (plan_id,),
+            ).fetchone()
+            ledger_row = conn.execute(
+                "SELECT COALESCE(MAX(quota_version), 0) AS ver FROM newcomer_quota_ledgers WHERE plan_id = ?",
+                (plan_id,),
+            ).fetchone()
+            ledger_version = int(ledger_row["ver"])
+            revision_version = int(rev["current_version"]) if rev is not None else 0
+            anchor = max(ledger_version, revision_version)
+            if expected_version is not None and int(expected_version) != anchor:
+                raise OptimisticVersionConflict(plan_id, expected_version, anchor)
+            if expected_version is None and version_before != anchor:
+                # Without a CAS token we still refuse to silently overwrite a newer
+                # plan that changed after the receipt's snapshot was taken.
+                raise OptimisticVersionConflict(plan_id, version_before, anchor)
+
+            if rev is None:
+                conn.execute(
+                    """
+                    INSERT INTO quota_plan_revisions (
+                        plan_id, current_version, updated_at, last_receipt_id
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (plan_id, version_after, int(request_ts), receipt_id),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    UPDATE quota_plan_revisions
+                    SET current_version = ?, updated_at = ?, last_receipt_id = ?
+                    WHERE plan_id = ? AND current_version = ?
+                    """,
+                    (version_after, int(request_ts), receipt_id, plan_id, anchor),
+                )
+                if cursor.rowcount != 1:
+                    raise OptimisticVersionConflict(plan_id, expected_version, anchor)
+
+            for upd in tier_updates:
+                bucket_key = str(upd["bucket_key"])
+                cur = conn.execute(
+                    """
+                    SELECT consumed_slots FROM newcomer_quota_ledgers
+                    WHERE plan_id = ? AND bucket_key = ?
+                    """,
+                    (plan_id, bucket_key),
+                ).fetchone()
+                if cur is None:
+                    raise KeyError(f"Unknown newcomer quota bucket: {plan_id}/{bucket_key}")
+                conn.execute(
+                    """
+                    UPDATE newcomer_quota_ledgers
+                    SET allocated_slots = ?, remaining_slots = ?,
+                        quota_version = ?, updated_at = ?
+                    WHERE plan_id = ? AND bucket_key = ?
+                    """,
+                    (
+                        int(upd["allocated_slots"]),
+                        int(upd["remaining_slots"]),
+                        version_after,
+                        int(request_ts),
+                        plan_id,
+                        bucket_key,
+                    ),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO quota_budget_reduction_orders (
+                    receipt_id, plan_id, entry, status, policy_mode,
+                    expected_version, version_before, version_after,
+                    requested_target_total, reduce_by, consumed_floor_total,
+                    effective_target_total, floor_triggered, request_ts,
+                    operator, receipt_json, created_at
+                ) VALUES (?, ?, 'plan', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    receipt_id,
+                    plan_id,
+                    status,
+                    policy_mode,
+                    None if expected_version is None else int(expected_version),
+                    version_before,
+                    version_after,
+                    None if requested_target_total is None else int(requested_target_total),
+                    None if reduce_by is None else int(reduce_by),
+                    int(consumed_floor_total),
+                    int(effective_target_total),
+                    1 if floor_triggered else 0,
+                    int(request_ts),
+                    operator,
+                    json.dumps(receipt, ensure_ascii=False, sort_keys=True),
+                    int(request_ts),
+                ),
+            )
+            return version_after
+
+    def list_quota_reduction_orders(self, plan_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT receipt_id, plan_id, status, policy_mode, expected_version,
+                       version_before, version_after, requested_target_total, reduce_by,
+                       consumed_floor_total, effective_target_total, floor_triggered,
+                       request_ts, operator, created_at
+                FROM quota_budget_reduction_orders
+                WHERE plan_id = ?
+                ORDER BY created_at DESC, receipt_id DESC
+                LIMIT ?
+                """,
+                (plan_id, int(limit)),
+            ).fetchall()
+            items = [dict(r) for r in rows]
+            for item in items:
+                item["floor_triggered"] = bool(item["floor_triggered"])
+            return items
+
+    def get_quota_reduction_order(self, receipt_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM quota_budget_reduction_orders WHERE receipt_id = ?",
+                (receipt_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["floor_triggered"] = bool(item["floor_triggered"])
+            item["receipt"] = json.loads(item.pop("receipt_json"))
+            return item
+
+    def insert_host_frequency_receipt(
+        self,
+        receipt_id: str,
+        viewer_id: str,
+        request_ts: int,
+        receipt: dict[str, Any],
+    ) -> None:
+        with self.transaction() as conn:
+            # Receipt ids are content-addressed (viewer + request_ts + digest);
+            # identical re-evaluations are idempotent audit writes.
+            conn.execute(
+                """
+                INSERT INTO host_frequency_receipts (
+                    receipt_id, viewer_id, request_ts, receipt_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(receipt_id) DO NOTHING
+                """,
+                (
+                    receipt_id,
+                    viewer_id,
+                    int(request_ts),
+                    json.dumps(receipt, ensure_ascii=False, sort_keys=True),
+                    int(request_ts),
+                ),
+            )
+
+    def list_host_frequency_receipts(self, viewer_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT receipt_id, viewer_id, request_ts, created_at
+                FROM host_frequency_receipts
+                WHERE viewer_id = ?
+                ORDER BY created_at DESC, receipt_id DESC
+                LIMIT ?
+                """,
+                (viewer_id, int(limit)),
             ).fetchall()
             return [dict(r) for r in rows]
 

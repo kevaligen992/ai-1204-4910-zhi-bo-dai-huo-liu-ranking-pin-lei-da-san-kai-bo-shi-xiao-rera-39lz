@@ -1,0 +1,95 @@
+{
+  "viewer_id": "viewer_8821",
+  "request_ts": 1764840000,
+  "window_seconds": 3600,
+  "max_exposures_per_window": 2,
+  "cooldown_seconds": 0,
+  "operator": "ops-console-oncall",
+  "candidates": [
+    {
+      "room_id": "rm_beauty_01",
+      "host_id": "host_lin_01",
+      "category": "beauty",
+      "newcomer_tier": "tier_seed",
+      "decayed_score": 0.82
+    },
+    {
+      "room_id": "rm_elec_01",
+      "host_id": "host_ma_07",
+      "category": "electronics",
+      "newcomer_tier": "tier_growth",
+      "decayed_score": 0.74
+    },
+    {
+      "room_id": "rm_snacks_01",
+      "host_id": "host_local_03",
+      "category": "snacks",
+      "newcomer_tier": "tier_local",
+      "decayed_score": 0.61
+    }
+  ],
+  "exposures": [
+    {
+      "host_id": "host_lin_01",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_beauty_01",
+      "exposed_ts": 1764837600,
+      "slate_id": "hist_seed_01"
+    },
+    {
+      "host_id": "host_lin_01",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_beauty_01",
+      "exposed_ts": 1764838800,
+      "slate_id": "hist_seed_02"
+    },
+    {
+      "host_id": "host_lin_01",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_beauty_01",
+      "exposed_ts": 1764840100,
+      "slate_id": "late_future_seed"
+    },
+    {
+      "host_id": "host_ma_07",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_elec_01",
+      "exposed_ts": 1764839500,
+      "slate_id": "hist_growth_01"
+    },
+    {
+      "host_id": "host_ma_07",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_elec_01",
+      "exposed_ts": 1764839500,
+      "slate_id": "hist_growth_01_dup"
+    },
+    {
+      "host_id": "host_ma_07",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_elec_01",
+      "exposed_ts": 1764840050,
+      "slate_id": "late_future_growth"
+    },
+    {
+      "host_id": "host_local_03",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_snacks_01",
+      "exposed_ts": 1764839900,
+      "slate_id": "hist_local_01"
+    },
+    {
+      "host_id": "host_local_03",
+      "viewer_id": "viewer_8821",
+      "room_id": "rm_snacks_01",
+      "exposed_ts": 1764839800,
+      "arrived_ts": 1764840500,
+      "slate_id": "late_arrival_local"
+    }
+  ],
+  "tier_rules": {
+    "tier_seed": {"max_exposures_per_window": 2, "cooldown_seconds": 0},
+    "tier_growth": {"max_exposures_per_window": 2, "cooldown_seconds": 0},
+    "tier_local": {"max_exposures_per_window": 2, "cooldown_seconds": 0}
+  }
+}

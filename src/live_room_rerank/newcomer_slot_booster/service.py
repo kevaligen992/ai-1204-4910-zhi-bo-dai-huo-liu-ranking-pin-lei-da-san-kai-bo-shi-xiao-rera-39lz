@@ -12,12 +12,14 @@ from .contracts import (
     NewcomerQuotaBucket,
     QuotaAllocationPlan,
     QuotaDecrementReceipt,
+    QuotaReductionReceipt,
 )
 from .quota_allocator import (
     apportion_largest_remainder,
     build_newcomer_allocation_and_boost,
     commit_newcomer_quota_decrement,
 )
+from .reduction import reduce_quota_plan_budget
 
 
 class NewcomerSlotBoosterService:
@@ -91,13 +93,87 @@ class NewcomerSlotBoosterService:
         if self.db is None:
             return {"plan_id": plan_id, "buckets": [], "total_allocated": 0, "total_remaining": 0}
         rows = self.db.fetch_quota_ledger(plan_id)
+        anchor = self.db.load_quota_plan_context(plan_id)["anchor_version"]
         return {
             "plan_id": plan_id,
+            "plan_version": anchor,
             "buckets": rows,
             "total_allocated": sum(int(r["allocated_slots"]) for r in rows),
             "total_consumed": sum(int(r["consumed_slots"]) for r in rows),
             "total_remaining": sum(int(r["remaining_slots"]) for r in rows),
         }
+
+    def reduce_plan_budget(
+        self,
+        plan_id: str,
+        request_ts: int,
+        *,
+        target_total: int | None = None,
+        reduce_by: int | None = None,
+        expected_version: int | None = None,
+        mode: str = "floor_at_consumed",
+        buckets: list[NewcomerQuotaBucket] | None = None,
+        operator: str = "ops-console",
+        dry_run: bool = False,
+    ) -> QuotaReductionReceipt:
+        """Reduce a live newcomer guarantee plan with a conservation receipt.
+
+        Settled caliber: per-tier consumed amounts are hard floors; a target
+        below consumed total is floored at consumed under the default
+        ``floor_at_consumed`` mode (emergency stop-loss) or rejected under
+        ``reject_below_consumed``.  ``expected_version`` enables optimistic CAS.
+        """
+        if self.db is None:
+            raise RuntimeError("LiveSlateDatabase is required to reduce a quota plan")
+        return reduce_quota_plan_budget(
+            plan_id,
+            request_ts=request_ts,
+            db=self.db,
+            target_total=target_total,
+            reduce_by=reduce_by,
+            expected_version=expected_version,
+            mode=mode,
+            buckets=buckets,
+            operator=operator,
+            dry_run=dry_run,
+        )
+
+    def preview_plan_reduction(
+        self,
+        plan_id: str,
+        request_ts: int,
+        *,
+        target_total: int | None = None,
+        reduce_by: int | None = None,
+        expected_version: int | None = None,
+        mode: str = "floor_at_consumed",
+        buckets: list[NewcomerQuotaBucket] | None = None,
+        operator: str = "ops-console",
+    ) -> QuotaReductionReceipt:
+        """Compute the reduction receipt without persisting any ledger change."""
+        return self.reduce_plan_budget(
+            plan_id,
+            request_ts,
+            target_total=target_total,
+            reduce_by=reduce_by,
+            expected_version=expected_version,
+            mode=mode,
+            buckets=buckets,
+            operator=operator,
+            dry_run=True,
+        )
+
+    def list_reduction_orders(self, plan_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """List persisted budget-reduction receipts (audit trail) for a plan."""
+        if self.db is None:
+            return []
+        return self.db.list_quota_reduction_orders(plan_id, limit=limit)
+
+    def get_reduction_order(self, receipt_id: str) -> dict[str, Any] | None:
+        """Fetch one persisted reduction order including its full receipt."""
+        if self.db is None:
+            return None
+        return self.db.get_quota_reduction_order(receipt_id)
 
     def preview_hamilton_apportionment(
         self,

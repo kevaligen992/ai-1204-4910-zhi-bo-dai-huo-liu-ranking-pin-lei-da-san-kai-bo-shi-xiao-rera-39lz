@@ -1,0 +1,29 @@
+{
+  "plan_id": "plan-2026-11-prime",
+  "request_ts": 1764843600,
+  "target_total": 2,
+  "expected_version": null,
+  "mode": "floor_at_consumed",
+  "operator": "ops-console-oncall",
+  "reason": "直播进入高峰后紧急收缩新人保量总坑位，保留已耗档位封底",
+  "buckets": [
+    {
+      "bucket_key": "tier_seed",
+      "weight": 0.45,
+      "min_slots": 1,
+      "max_slots": 3
+    },
+    {
+      "bucket_key": "tier_growth",
+      "weight": 0.35,
+      "min_slots": 1,
+      "max_slots": 3
+    },
+    {
+      "bucket_key": "tier_local",
+      "weight": 0.20,
+      "min_slots": 0,
+      "max_slots": 2
+    }
+  ]
+}
